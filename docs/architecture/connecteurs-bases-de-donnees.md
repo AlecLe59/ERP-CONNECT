@@ -18,6 +18,18 @@ La ressource d'une source est soit **un nom de table** (`clients`, `dbo.clients`
   Sans clé primaire sur une seule colonne, indiquer la colonne de tri dans l'option `key`. En ODBC, `key` est toujours nécessaire.
 - **Requête** : lue telle quelle ; la reprise saute les lignes déjà lues, donc la requête doit avoir un `ORDER BY` stable.
 
+**Requêtes contrôlées.** Une requête est refusée si elle contient, hors des chaînes, commentaires et identifiants délimités :
+un appel de procédure ou du SQL dynamique (`EXEC`, `xp_…`, `sp_…`, `DECLARE`), l'accès à un autre serveur (`OPENROWSET`,
+`OPENQUERY`, nom en quatre parties, `dblink`, `UTL_HTTP`), la lecture ou l'écriture d'un fichier du serveur (`INTO OUTFILE`,
+`LOAD_FILE`, `pg_read_file`, `lo_export`), un chemin réseau Windows dans une chaîne, une sortie de transaction (`COMMIT`,
+`ROLLBACK`, `BEGIN` : SQL Server enchaîne plusieurs instructions sans point-virgule), du SQL caché dans une chaîne
+(`query_to_xml`, `DBMS_XMLGEN`), une attente (`WAITFOR`, `SLEEP`, `pg_sleep`), un mot d'écriture (`INSERT`, `UPDATE`, `DELETE`,
+`INTO`, `SET`…), un commentaire exécutable MySQL (`/*! … */`) ou une indication Oracle (`/*+ … */`). Le texte est lu selon les
+règles de chacun des quatre moteurs (barre oblique inverse de MySQL, chaînes `$…$` et `E'…'` de PostgreSQL, crochets de
+SQL Server, `q'[…]'` d'Oracle) : un mot ne peut pas être caché dans une construction qu'un autre moteur lirait comme du code.
+Une colonne dont le nom est un de ces mots s'écrit entre guillemets ou crochets. L'option de connexion `queries=deny` interdit
+toute requête : seules des tables nommées sont lues.
+
 **Lecture seule.** Une lecture se fait toujours dans une transaction qui est annulée à la fin. PostgreSQL, MySQL et Oracle
 la mettent en plus en lecture seule côté serveur (`SET TRANSACTION READ ONLY`), et toute écriture y est refusée.
 SQL Server et ODBC n'ont pas cet équivalent : une écriture glissée dans la requête est annulée avec la transaction, mais
@@ -43,6 +55,11 @@ Oracle n'a pas d'envoi groupé dans son pilote : il passe toujours ligne par lig
 - Le chiffrement est **obligatoire et vérifié par défaut** (`tls=require`, certificat du serveur contrôlé). « Accepter un
   certificat non vérifié » n'est à activer que sur un réseau maîtrisé.
 - SQL Server accepte l'authentification Windows du compte du service (`integratedSecurity=true`).
+- Oracle en TLS (`TCPS`) vérifie que le nom du serveur correspond à son certificat (`SSL_SERVER_DN_MATCH`). « Accepter un
+  certificat non vérifié » n'existe pas pour Oracle : le pilote ne sait pas le faire, la combinaison est refusée.
+- ODBC : sont refusés dans la chaîne de connexion tout secret (`PWD`, `Password`, `Token`…), `SAVEFILE`, un pilote désigné par
+  un chemin de fichier (seul le nom d'un pilote installé est accepté) et un chemin réseau (`\\serveur\partage`, qui ferait
+  s'authentifier le compte du service auprès de ce serveur) sauf `allowNetworkPaths=true` pour un serveur de confiance.
 - Les noms de tables et de colonnes sont échappés selon le moteur ; les valeurs sont toujours passées en paramètres.
 - Erreurs : serveur injoignable, délai, interblocage = **transitoire** (le moteur réessaie) ; mot de passe faux, table absente,
   contrainte = **permanente**. Exception ODBC : les pilotes renvoient le même code pour un serveur injoignable et un mot de passe
@@ -56,6 +73,7 @@ Oracle n'a pas d'envoi groupé dans son pilote : il passe toujours ligne par lig
 | Flux complets par le moteur | Oui, sous Linux | CSV → base (upsert, relancé deux fois) → JSON et CSV, pour PostgreSQL, SQL Server, MySQL, Oracle |
 | Volumes | PostgreSQL seulement | 1 million de lignes lues et écrites en CSV en 2,4 s ; 100 000 lignes CSV insérées en 2,2 s (conteneur Linux, 4 cœurs) |
 | Chiffrement | Partiel | SQL Server et MySQL testés avec TLS obligatoire (certificat du serveur de test accepté sans vérification) ; vérification complète du certificat et TLS Oracle (TCPS) non testés |
+| Garde des requêtes, ODBC, TLS Oracle | Oui, sans serveur | Plus de 50 cas d'attaque (dont les ruses propres à chaque moteur) et 10 requêtes légitimes ; les requêtes d'écriture déguisées sont aussi rejouées sur les vrais serveurs |
 | Windows | **Non** | Authentification Windows SQL Server, pilotes ODBC Windows, Sage 100 et FRP 1000 réels : à faire sur une vraie machine |
 
 En CI, le job Linux démarre ces serveurs à chaque exécution (`ERPCONNECT_REQUIRE_DB=1` : un serveur absent fait échouer les tests

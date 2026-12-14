@@ -70,9 +70,13 @@ internal sealed class MailSenderPolicy
     public static IReadOnlyList<HeaderId> RequiredHeaders { get; } = [HeaderId.From, HeaderId.AuthenticationResults];
 
     /// <summary>Motif du refus, ou null si le courriel peut être lu.</summary>
-    public string? Reject(HeaderList headers)
+    public string? Reject(HeaderList? headers)
     {
-        ArgumentNullException.ThrowIfNull(headers);
+        if (headers is null)
+        {
+            return "en-têtes du courriel non reçus du serveur";
+        }
+
         var fromIndex = headers.IndexOf(HeaderId.From);
         if (fromIndex < 0 || headers.Count(h => h.Id == HeaderId.From) != 1
             || !InternetAddressList.TryParse(headers[fromIndex].Value, out var list)
