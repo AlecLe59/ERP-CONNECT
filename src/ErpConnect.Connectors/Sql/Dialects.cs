@@ -226,7 +226,15 @@ public sealed class OracleDialect : SqlDialect
 
     public override DbConnection CreateConnection(ConnectorSettings settings)
     {
-        var protocol = SqlValues.Tls(settings) ? "TCPS" : "TCP";
+        var tls = SqlValues.Tls(settings);
+        var protocol = tls ? "TCPS" : "TCP";
+        if (tls && settings.GetBool("trustServerCertificate"))
+        {
+            // Le pilote Oracle n'a pas d'option « accepter tout certificat » : la case serait trompeuse, on refuse.
+            throw new ConnectorException(ErrorKind.Permanent,
+                "Oracle : « accepter un certificat non vérifié » n'est pas disponible. Installer le certificat de l'autorité du serveur dans le magasin de confiance, ou désactiver le chiffrement sur un réseau maîtrisé.");
+        }
+
         var host = settings.Require("host");
         var service = settings.Require("database");
         if (host.IndexOfAny(['(', ')', '=']) >= 0 || service.IndexOfAny(['(', ')', '=']) >= 0)
@@ -236,7 +244,8 @@ public sealed class OracleDialect : SqlDialect
 
         var b = new OracleConnectionStringBuilder
         {
-            DataSource = $"(DESCRIPTION=(ADDRESS=(PROTOCOL={protocol})(HOST={host})(PORT={SqlValues.Port(settings, 1521).ToString(CultureInfo.InvariantCulture)}))(CONNECT_DATA=(SERVICE_NAME={service})))",
+            // En TLS, le nom du serveur doit correspondre à son certificat (sans cela, un certificat valide pour un autre hôte passerait).
+            DataSource = $"(DESCRIPTION=(ADDRESS=(PROTOCOL={protocol})(HOST={host})(PORT={SqlValues.Port(settings, 1521).ToString(CultureInfo.InvariantCulture)}))(CONNECT_DATA=(SERVICE_NAME={service})){(tls ? "(SECURITY=(SSL_SERVER_DN_MATCH=TRUE))" : string.Empty)})",
             UserID = settings.Require("username"),
             Password = SqlValues.Password(settings),
             ConnectionTimeout = settings.GetInt("timeoutSeconds", 30),
@@ -292,7 +301,15 @@ public sealed class OdbcDialect : SqlDialect
             Help: "Par exemple DSN=Sage ou Driver={…};Server=…;Database=…. Ne pas y mettre le mot de passe : utiliser le champ prévu."),
         new("username", "Utilisateur", ConfigFieldType.Text),
         new("password", "Mot de passe", ConfigFieldType.Text, Secret: true),
+        new("allowNetworkPaths", "Autoriser les chemins réseau (\\\\serveur\\partage)", ConfigFieldType.Boolean, Default: "false",
+            Help: "Une base sur un partage réseau fait s'authentifier le service auprès de ce serveur : à n'autoriser que pour un serveur de confiance."),
     ];
+
+    /// <summary>Clés qui portent un secret : jamais dans la chaîne de connexion, qui est enregistrée en clair.</summary>
+    private static readonly HashSet<string> SecretKeys = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "PWD", "PASSWORD", "PASS", "PASSWD", "PW", "TOKEN", "SECRET", "ACCESSTOKEN", "AUTHTOKEN", "APIKEY", "CLIENTSECRET", "ENCRYPTEDPASSWORD",
+    };
 
     public override bool EnforcesReadOnly => false;
 
@@ -305,11 +322,31 @@ public sealed class OdbcDialect : SqlDialect
     public override DbConnection CreateConnection(ConnectorSettings settings)
     {
         var b = new OdbcConnectionStringBuilder(settings.Require("connectionString"));
-        foreach (var forbidden in new[] { "PWD", "Password" })
+        var networkPaths = settings.GetBool("allowNetworkPaths");
+        foreach (string key in b.Keys)
         {
-            if (b.ContainsKey(forbidden))
+            var value = Convert.ToString(b[key], CultureInfo.InvariantCulture) ?? string.Empty;
+            if (SecretKeys.Contains(key.Trim()))
             {
                 throw new ConnectorException(ErrorKind.Permanent, "Le mot de passe ne doit pas figurer dans la chaîne de connexion : utiliser le champ Mot de passe.");
+            }
+
+            if (key.Trim().Equals("SAVEFILE", StringComparison.OrdinalIgnoreCase))
+            {
+                throw new ConnectorException(ErrorKind.Permanent, "ODBC : SAVEFILE écrirait un fichier sur le serveur, refusé.");
+            }
+
+            if (key.Trim().Equals("DRIVER", StringComparison.OrdinalIgnoreCase)
+                && (value.IndexOfAny(['/', '\\']) >= 0 || value.TrimEnd('}').EndsWith(".dll", StringComparison.OrdinalIgnoreCase) || value.TrimEnd('}').Contains(".so", StringComparison.OrdinalIgnoreCase)))
+            {
+                // Un chemin de bibliothèque ferait charger n'importe quel code dans le service : seul le nom d'un pilote installé est accepté.
+                throw new ConnectorException(ErrorKind.Permanent, "ODBC : indiquer le nom d'un pilote installé (Driver={…}), pas un chemin de fichier.");
+            }
+
+            if (!networkPaths && (value.Contains("\\\\", StringComparison.Ordinal) || value.TrimStart('{').StartsWith("//", StringComparison.Ordinal)))
+            {
+                throw new ConnectorException(ErrorKind.Permanent,
+                    $"ODBC : chemin réseau refusé dans « {key} » (le service s'authentifierait auprès de ce serveur). À autoriser explicitement pour un serveur de confiance.");
             }
         }
 

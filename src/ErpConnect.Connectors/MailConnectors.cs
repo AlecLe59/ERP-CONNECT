@@ -38,7 +38,8 @@ internal static class MailCommon
         new("timeoutSeconds", "Délai (s)", ConfigFieldType.Number, Default: "60"),
     ];
 
-    private static readonly HttpClient Http = new() { Timeout = TimeSpan.FromSeconds(60) };
+    // Réponse du jeton plafonnée à 1 Mio : un serveur piégé ne peut pas remplir la mémoire du service.
+    private static readonly HttpClient Http = new() { Timeout = TimeSpan.FromSeconds(60), MaxResponseContentBufferSize = 1024 * 1024 };
 
     public static SecureSocketOptions Security(ConnectorSettings settings, string fallback)
     {
@@ -200,6 +201,7 @@ internal sealed class ImapTransport : IFileTransport
 {
     private readonly ConnectorSettings _settings;
     private readonly ImapFilter _filter;
+    private readonly MailSenderPolicy _senders;
     private ImapClient? _client;
     private IMailFolder? _folder;
     private readonly SortedSet<UniqueId> _listed = [];
@@ -208,9 +210,20 @@ internal sealed class ImapTransport : IFileTransport
     {
         _settings = settings;
         _filter = filter;
+        _senders = MailSenderPolicy.Create(settings);
+        _maxAttachment = Math.Clamp(settings.GetInt("maxAttachmentMb", 100), 1, 2048) * 1024L * 1024;
     }
 
+    private readonly long _maxAttachment;
+
     public IReadOnlyCollection<UniqueId> Listed => _listed;
+
+    /// <summary>Courriels écartés par la dernière lecture parce que leur expéditeur n'est pas authentifié, avec le motif.</summary>
+    public IReadOnlyList<(UniqueId Uid, string Reason)> Refused => _refused;
+
+    private readonly List<(UniqueId, string)> _refused = [];
+
+    private static FetchRequest SummaryRequest(MessageSummaryItems items) => new(items, MailSenderPolicy.RequiredHeaders);
 
     private async Task<IMailFolder> FolderAsync(FolderAccess access, CancellationToken ct)
     {
@@ -275,20 +288,33 @@ internal sealed class ImapTransport : IFileTransport
             var uids = await folder.SearchAsync(query, ct).ConfigureAwait(false);
             var files = new List<RemoteFile>();
             _listed.Clear();
+            _refused.Clear();
             if (uids.Count == 0)
             {
                 return files;
             }
 
-            var summaries = await folder.FetchAsync(uids, MessageSummaryItems.UniqueId | MessageSummaryItems.BodyStructure | MessageSummaryItems.InternalDate, ct).ConfigureAwait(false);
+            var summaries = await folder.FetchAsync(uids, SummaryRequest(MessageSummaryItems.UniqueId | MessageSummaryItems.BodyStructure | MessageSummaryItems.InternalDate), ct).ConfigureAwait(false);
             foreach (var m in summaries.OrderBy(s => s.UniqueId.Id))
             {
+                if (_senders.Reject(m.Headers) is { } reason)
+                {
+                    _refused.Add((m.UniqueId, reason)); // expéditeur non authentifié : ses pièces jointes ne sont pas lues
+                    continue;
+                }
+
                 var any = false;
                 foreach (var part in m.BodyParts.Where(p => p.FileName is { Length: > 0 } || p.IsAttachment))
                 {
                     var name = MailCommon.SafeFileName(part.FileName, $"piece-{part.PartSpecifier}");
                     if (!SafePath.Matches(name, namePattern))
                     {
+                        continue;
+                    }
+
+                    if (part.Octets > _maxAttachment)
+                    {
+                        _refused.Add((m.UniqueId, $"pièce jointe « {name} » plus grande que {_maxAttachment / (1024 * 1024)} Mo"));
                         continue;
                     }
 
@@ -331,9 +357,22 @@ internal sealed class ImapTransport : IFileTransport
         var folder = await FolderAsync(FolderAccess.ReadOnly, ct).ConfigureAwait(false);
         try
         {
-            var summaries = await folder.FetchAsync([uid], MessageSummaryItems.UniqueId | MessageSummaryItems.BodyStructure, ct).ConfigureAwait(false);
-            var body = summaries.FirstOrDefault()?.BodyParts.FirstOrDefault(p => p.PartSpecifier == part)
+            var summaries = await folder.FetchAsync([uid], SummaryRequest(MessageSummaryItems.UniqueId | MessageSummaryItems.BodyStructure), ct).ConfigureAwait(false);
+            var summary = summaries.FirstOrDefault()
                 ?? throw new ConnectorException(ErrorKind.Permanent, $"Pièce jointe introuvable (message supprimé ?) : {path}.");
+            if (_senders.Reject(summary.Headers) is { } reason)
+            {
+                // Défense en profondeur : un chemin qui ne vient pas de la liste ne contourne pas le contrôle.
+                throw new ConnectorException(ErrorKind.Permanent, $"Pièce jointe refusée : {reason}.");
+            }
+
+            var body = summary.BodyParts.FirstOrDefault(p => p.PartSpecifier == part)
+                ?? throw new ConnectorException(ErrorKind.Permanent, $"Pièce jointe introuvable (message supprimé ?) : {path}.");
+            if (body.Octets > _maxAttachment)
+            {
+                // Plafond vérifié avant le téléchargement : une pièce jointe énorme ne remplit pas le disque du service.
+                throw new ConnectorException(ErrorKind.Permanent, $"Pièce jointe plus grande que {_maxAttachment / (1024 * 1024)} Mo : {path}.");
+            }
             // Contenu brut de la partie (BODY.PEEK[n]) puis décodage selon son Content-Transfer-Encoding : ne dépend pas
             // de la prise en charge de BODY[n.MIME], absente de certains serveurs.
             var encoding = body is BodyPartBasic basic && MimeUtils.TryParse(basic.ContentTransferEncoding, out ContentEncoding e) ? e : ContentEncoding.Default;
@@ -543,13 +582,16 @@ internal sealed class SmtpTransport : IFileTransport
 public sealed class ImapConnector : FileConnector
 {
     public override ConnectorManifest Manifest { get; } = new(
-        "mail.imap", "Boîte e-mail (IMAP) : lire les pièces jointes", "1.0.0",
+        "mail.imap", "Boîte e-mail (IMAP) : lire les pièces jointes", "1.1.0",
         ConnectorCapabilities.Read | ConnectorCapabilities.Discover | ConnectorCapabilities.FileTransport,
         [
             .. MailCommon.ServerFields("993", "ssl"),
             new("folder", "Dossier", ConfigFieldType.Text, Default: "INBOX"),
+            new("maxAttachmentMb", "Taille maximale d'une pièce jointe (Mo)", ConfigFieldType.Number, Default: "100",
+                Help: "Une pièce jointe plus grande est ignorée (et signalée), pour qu'un courriel énorme ne remplisse pas le disque du service."),
+            .. MailSenderPolicy.Fields,
         ],
-        "Chaque pièce jointe (CSV, XLSX, XML…) des courriels reçus devient un fichier à lire. Options de la source : from, subject, sinceDays, unseenOnly, afterRead (none, seen, move), moveTo.");
+        "Chaque pièce jointe (CSV, XLSX, XML…) des courriels reçus devient un fichier à lire, seulement si l'expéditeur est authentifié (DMARC) par défaut. Options de la source : from, subject, sinceDays, unseenOnly, afterRead (none, seen, move), moveTo.");
 
     public override IFileTransport CreateTransport(ConnectorSettings settings)
     {

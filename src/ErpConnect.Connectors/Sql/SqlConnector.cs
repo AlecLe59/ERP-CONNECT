@@ -33,6 +33,8 @@ public sealed class SqlConnector : IConnector
                 .. _d.Fields,
                 new("timeoutSeconds", "Délai de connexion (s)", ConfigFieldType.Number, Default: "30"),
                 new("commandTimeoutSeconds", "Délai maximal d'une requête (s)", ConfigFieldType.Number, Default: "600"),
+                new("queries", "Requêtes SELECT libres", ConfigFieldType.Choice, Default: "allow", Choices: ["allow", "deny"],
+                    Help: "deny : seules des tables nommées peuvent être lues. allow : requêtes SELECT contrôlées (procédures, autres serveurs, fichiers et changements de transaction refusés)."),
             ],
             _d.Description);
     }
@@ -48,16 +50,21 @@ public sealed class SqlConnector : IConnector
             || t.StartsWith("with ", StringComparison.OrdinalIgnoreCase) || t.StartsWith("with\n", StringComparison.OrdinalIgnoreCase);
     }
 
-    /// <summary>Une seule requête, sans point-virgule interne. Ce n'est pas une barrière de sécurité : la transaction annulée et le compte en lecture seule le sont.</summary>
-    internal static string CheckQuery(string sql)
+    /// <summary>
+    /// Une seule requête SELECT, contrôlée par <see cref="SqlQueryGuard"/>. La transaction annulée et le compte en lecture seule
+    /// restent les vraies barrières ; la garde ferme ce qu'elles ne couvrent pas (procédures, autres serveurs, fichiers, COMMIT glissé).
+    /// </summary>
+    internal static string CheckQuery(string sql) => SqlQueryGuard.Check(sql);
+
+    /// <summary>Requête libre : refusée si la connexion ne les autorise pas, sinon contrôlée.</summary>
+    internal static string CheckQuery(string sql, ConnectorSettings settings)
     {
-        var t = sql.Trim().TrimEnd(';').Trim();
-        if (t.Contains(';', StringComparison.Ordinal))
+        if (string.Equals(settings.Get("queries"), "deny", StringComparison.Ordinal))
         {
-            throw new ConnectorException(ErrorKind.Permanent, "Une seule requête SELECT est autorisée.");
+            throw new ConnectorException(ErrorKind.Permanent, "Cette connexion n'autorise que la lecture de tables nommées, pas les requêtes SELECT.");
         }
 
-        return t;
+        return CheckQuery(sql);
     }
 
     public async Task<DbConnection> OpenAsync(ConnectorSettings settings, CancellationToken ct)
@@ -163,7 +170,7 @@ public sealed class SqlConnector : IConnector
             var fields = new List<FieldInfo>();
             if (!string.IsNullOrWhiteSpace(resource))
             {
-                var sql = IsQuery(resource) ? CheckQuery(resource) : _d.ColumnsQuery(_d.QuoteQualified(resource));
+                var sql = IsQuery(resource) ? CheckQuery(resource, settings) : _d.ColumnsQuery(_d.QuoteQualified(resource));
                 await using var tx = await BeginReadAsync(c, settings, ct).ConfigureAwait(false);
                 await using var cmd = Command(c, tx, sql, settings);
                 await using var r = await cmd.ExecuteReaderAsync(CommandBehavior.SchemaOnly, ct).ConfigureAwait(false);
@@ -344,7 +351,7 @@ public sealed class SqlConnector : IConnector
                 string sql;
                 if (query)
                 {
-                    sql = CheckQuery(request.Resource);
+                    sql = CheckQuery(request.Resource, settings);
                 }
                 else
                 {

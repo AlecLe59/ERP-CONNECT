@@ -100,6 +100,8 @@ public sealed class RestConnector : IConnector
 
     internal sealed class Session : IDisposable
     {
+        /// <summary>Réponse du jeton OAuth2 plafonnée : quelques kilo-octets en pratique.</summary>
+        private const long MaxTokenBytes = 1024 * 1024;
         private readonly HttpClient _http;
         private readonly Uri _base;
         private readonly ConnectorSettings _settings;
@@ -212,7 +214,7 @@ public sealed class RestConnector : IConnector
                 HttpResponseMessage response;
                 try
                 {
-                    response = await _http.SendAsync(req, ct).ConfigureAwait(false);
+                    response = await _http.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
                 }
                 catch (HttpRequestException ex)
                 {
@@ -233,7 +235,8 @@ public sealed class RestConnector : IConnector
                             $"Jeton OAuth2 refusé : HTTP {(int)response.StatusCode}{detail}");
                     }
 
-                    using var doc = await JsonDocument.ParseAsync(await response.Content.ReadAsStreamAsync(ct).ConfigureAwait(false), cancellationToken: ct).ConfigureAwait(false);
+                    await using var tokenStream = new BoundedReadStream(await response.Content.ReadAsStreamAsync(ct).ConfigureAwait(false), MaxTokenBytes, "Réponse du jeton OAuth2");
+                    using var doc = await JsonDocument.ParseAsync(tokenStream, cancellationToken: ct).ConfigureAwait(false);
                     if (!doc.RootElement.TryGetProperty("access_token", out var tok) || tok.GetString() is not { Length: > 0 } token)
                     {
                         throw new ConnectorException(ErrorKind.Permanent, "Jeton OAuth2 : réponse sans access_token.");
@@ -462,7 +465,8 @@ public sealed class RestConnector : IConnector
                     throw new ConnectorException(ErrorKind.Permanent, "Page supérieure à 64 Mio.");
                 }
 
-                using var doc = await JsonDocument.ParseAsync(await response.Content.ReadAsStreamAsync(ct).ConfigureAwait(false), new JsonDocumentOptions { MaxDepth = 64 }, ct).ConfigureAwait(false);
+                await using var page = new BoundedReadStream(await response.Content.ReadAsStreamAsync(ct).ConfigureAwait(false), MaxPageBytes, "Page");
+                using var doc = await JsonDocument.ParseAsync(page, new JsonDocumentOptions { MaxDepth = 64 }, ct).ConfigureAwait(false);
                 var items = Navigate(doc.RootElement, itemsPath);
                 var records = items.ValueKind switch
                 {
@@ -729,7 +733,20 @@ public sealed class RestConnector : IConnector
 
             foreach (var (k, v) in record)
             {
-                path = path.Replace("{" + k + "}", Uri.EscapeDataString(Record.ToInvariantString(v) ?? string.Empty), StringComparison.Ordinal);
+                var token = "{" + k + "}";
+                if (!path.Contains(token, StringComparison.Ordinal))
+                {
+                    continue;
+                }
+
+                var text = Record.ToInvariantString(v) ?? string.Empty;
+                if (text is "." or ".." || text.Length == 0)
+                {
+                    // « .. » resterait tel quel après encodage et remonterait d'un niveau dans l'adresse (PUT /clients/.. = PUT /).
+                    throw new ConnectorException(ErrorKind.Permanent, $"Valeur de chemin refusée pour {k} : vide, « . » ou « .. ».");
+                }
+
+                path = path.Replace(token, Uri.EscapeDataString(text), StringComparison.Ordinal);
             }
 
             return path;
