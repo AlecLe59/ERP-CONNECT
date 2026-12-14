@@ -2,6 +2,7 @@ using System.Net;
 using System.Net.Sockets;
 using System.Text;
 using ErpConnect.Connectors.Sdk;
+using Record = ErpConnect.Connectors.Sdk.Record;
 
 namespace ErpConnect.Connectors.Tests;
 
