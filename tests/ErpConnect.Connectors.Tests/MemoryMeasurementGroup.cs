@@ -6,7 +6,7 @@ namespace ErpConnect.Connectors.Tests;
 /// autres, pour qu'aucune allocation parallèle ne fausse les mesures de lecture en flux.
 /// </summary>
 [CollectionDefinition(Name, DisableParallelization = true)]
-public sealed class MemoryMeasurementCollection
+public sealed class MemoryMeasurementGroup
 {
     public const string Name = "Mesures mémoire (non parallèle)";
 }

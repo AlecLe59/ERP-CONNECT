@@ -115,7 +115,7 @@ public abstract class FormatConformanceTests
     protected virtual long MaxStreamingHeapBytes => 64L * 1024 * 1024;
 }
 
-[Collection(MemoryMeasurementCollection.Name)]
+[Collection(MemoryMeasurementGroup.Name)]
 public sealed class CsvConformance : FormatConformanceTests
 {
     protected override IRecordFormat Format { get; } = new CsvFormat();
@@ -123,7 +123,7 @@ public sealed class CsvConformance : FormatConformanceTests
     protected override byte[] Malformed => "a;b\n\"non ferme;2\n"u8.ToArray();
 }
 
-[Collection(MemoryMeasurementCollection.Name)]
+[Collection(MemoryMeasurementGroup.Name)]
 public sealed class CsvCommaConformance : FormatConformanceTests
 {
     protected override IRecordFormat Format { get; } = new CsvFormat();
@@ -136,7 +136,7 @@ public sealed class CsvCommaConformance : FormatConformanceTests
     protected override string Normalize(object? v) => (Record.ToInvariantString(v) ?? string.Empty).Replace("日本", "??", StringComparison.Ordinal);
 }
 
-[Collection(MemoryMeasurementCollection.Name)]
+[Collection(MemoryMeasurementGroup.Name)]
 public sealed class JsonConformance : FormatConformanceTests
 {
     protected override IRecordFormat Format { get; } = new JsonFormat();
@@ -144,7 +144,7 @@ public sealed class JsonConformance : FormatConformanceTests
     protected override byte[] Malformed => "[{\"a\":1},{\"a\":"u8.ToArray();
 }
 
-[Collection(MemoryMeasurementCollection.Name)]
+[Collection(MemoryMeasurementGroup.Name)]
 public sealed class JsonLinesConformance : FormatConformanceTests
 {
     protected override IRecordFormat Format { get; } = new JsonFormat();
@@ -154,7 +154,7 @@ public sealed class JsonLinesConformance : FormatConformanceTests
     protected override byte[] Malformed => "{\"a\":1}\n{oops}\n"u8.ToArray();
 }
 
-[Collection(MemoryMeasurementCollection.Name)]
+[Collection(MemoryMeasurementGroup.Name)]
 public sealed class XmlConformance : FormatConformanceTests
 {
     protected override IRecordFormat Format { get; } = new XmlFormat();
@@ -167,7 +167,7 @@ public sealed class XmlConformance : FormatConformanceTests
     protected override string Normalize(object? v) => Record.ToInvariantString(v) ?? string.Empty;
 }
 
-[Collection(MemoryMeasurementCollection.Name)]
+[Collection(MemoryMeasurementGroup.Name)]
 public sealed class XlsxConformance : FormatConformanceTests
 {
     protected override IRecordFormat Format { get; } = new XlsxFormat();

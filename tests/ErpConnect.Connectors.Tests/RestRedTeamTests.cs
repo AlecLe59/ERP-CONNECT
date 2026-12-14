@@ -10,7 +10,7 @@ namespace ErpConnect.Connectors.Tests;
 /// Red team des connecteurs d'API web : réponses sans taille annoncée (transfert « chunked ») qui ne s'arrêtent pas, et valeurs
 /// de chemin qui remontent l'arborescence. Serveur TCP brut : on contrôle exactement ce qui est envoyé.
 /// </summary>
-[Collection(MemoryMeasurementCollection.Name)]
+[Collection(MemoryMeasurementGroup.Name)]
 public class RestRedTeamTests
 {
     /// <summary>Serveur qui répond à chaque requête par un en-tête « chunked » puis <paramref name="prefix"/> et un motif répété jusqu'à <paramref name="total"/> octets.</summary>
