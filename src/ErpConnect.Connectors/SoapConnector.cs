@@ -18,6 +18,9 @@ namespace ErpConnect.Connectors;
 /// </summary>
 public sealed partial class SoapConnector : IConnector
 {
+    /// <summary>Réponse d'un appel de lecture plafonnée (un seul appel, sans pagination).</summary>
+    internal const long MaxResponseBytes = 256L * 1024 * 1024;
+
     private const string Soap11 = "http://schemas.xmlsoap.org/soap/envelope/";
     private const string Soap12 = "http://www.w3.org/2003/05/soap-envelope";
     private const string Wsse = "http://docs.oasis-open.org/wss/2004/01/oasis-200401-wss-wssecurity-secext-1.0.xsd";
@@ -137,7 +140,7 @@ public sealed partial class SoapConnector : IConnector
     {
         try
         {
-            await using var stream = await response.Content.ReadAsStreamAsync(ct).ConfigureAwait(false);
+            await using var stream = new BoundedReadStream(await response.Content.ReadAsStreamAsync(ct).ConfigureAwait(false), 4L * 1024 * 1024, "Faute SOAP");
             using var reader = XmlReader.Create(stream, XmlFormat.SecureSettings());
             var doc = await XDocument.LoadAsync(reader, LoadOptions.None, ct).ConfigureAwait(false);
             var fault = doc.Descendants().FirstOrDefault(e => e.Name.LocalName == "Fault");
@@ -177,7 +180,7 @@ public sealed partial class SoapConnector : IConnector
             CheckBody(body);
             using var session = owner.Open(settings);
             using var response = await session.SendAsync(HttpMethod.Post, Path(request.Resource), Payload(settings, body, request.Option("soapAction")), ct).ConfigureAwait(false);
-            await using var stream = await response.Content.ReadAsStreamAsync(ct).ConfigureAwait(false);
+            await using var stream = new BoundedReadStream(await response.Content.ReadAsStreamAsync(ct).ConfigureAwait(false), MaxResponseBytes, "Réponse SOAP");
             var batch = new List<Record>(request.BatchSize);
             await foreach (var rec in new XmlFormat().ReadAsync(stream, new Dictionary<string, string> { ["recordElement"] = element }, ct).ConfigureAwait(false))
             {

@@ -93,11 +93,29 @@ public static class MailTestServer
         return new ConnectorSettings(values, new Dictionary<string, string> { ["password"] = Password });
     }
 
-    /// <summary>Dépose un courriel (avec ses pièces jointes) dans la boîte de « compta », par le SMTP du serveur de test.</summary>
-    public static async Task SendAsync(string subject, string from = "fournisseur", params (string Name, string Content)[] attachments)
+    /// <summary>Verdict qu'inscrirait le serveur de réception pour un expéditeur authentifié de ce domaine.</summary>
+    public static string DmarcPass(string? domain = null) =>
+        $"mx.test; spf=pass smtp.mailfrom={domain ?? Domain}; dkim=pass header.d={domain ?? Domain}; dmarc=pass header.from={domain ?? Domain}";
+
+    public static string Domain => Config.GetProperty("domain").GetString()!;
+
+    /// <summary>
+    /// Dépose un courriel (avec ses pièces jointes) dans la boîte de « compta », par le SMTP du serveur de test. Le serveur de test
+    /// n'authentifie pas les expéditeurs : le verdict DMARC « pass » qu'ajouterait un vrai serveur de réception est donc posé ici.
+    /// </summary>
+    public static Task SendAsync(string subject, string from = "fournisseur", params (string Name, string Content)[] attachments) =>
+        SendWithHeadersAsync(subject, Address(from), [DmarcPass()], attachments);
+
+    /// <summary>Dépose un courriel avec une adresse d'expéditeur quelconque et les en-têtes Authentication-Results donnés (le premier est le plus haut).</summary>
+    public static async Task SendWithHeadersAsync(string subject, string fromAddress, IReadOnlyList<string> authenticationResults, params (string Name, string Content)[] attachments)
     {
         var message = new MimeMessage();
-        message.From.Add(MailboxAddress.Parse(Address(from)));
+        foreach (var value in authenticationResults)
+        {
+            message.Headers.Add(HeaderId.AuthenticationResults, value);
+        }
+
+        message.From.Add(MailboxAddress.Parse(fromAddress));
         message.To.Add(MailboxAddress.Parse(Address("compta")));
         message.Subject = subject;
         var builder = new BodyBuilder { TextBody = "Bonjour, ci-joint." };
@@ -109,7 +127,7 @@ public static class MailTestServer
         message.Body = builder.ToMessageBody();
         using var smtp = new SmtpClient { ServerCertificateValidationCallback = (_, _, _, _) => true };
         await smtp.ConnectAsync(Host, Port("smtpsPort"), SecureSocketOptions.SslOnConnect);
-        await smtp.AuthenticateAsync(Address(from), Password);
+        await smtp.AuthenticateAsync(Address("fournisseur"), Password); // le compte d'envoi n'est pas l'adresse affichée : c'est tout l'objet de l'usurpation
         await smtp.SendAsync(message);
         await smtp.DisconnectAsync(true);
     }

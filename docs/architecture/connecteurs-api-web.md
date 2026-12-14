@@ -32,6 +32,15 @@ c'est le seul hôte, en plus de celui de l'API, vers lequel le connecteur envoie
 sert de point de reprise : après une coupure, la lecture reprend à la page où elle s'était arrêtée. Un lien vers un autre hôte
 est refusé, pour qu'une réponse piégée ne puisse pas récupérer le jeton.
 
+### Limites de lecture
+
+Chaque réponse est lue à travers un compteur, que le serveur annonce sa taille ou non (transfert « chunked ») : 64 Mio par page
+REST, 256 Mio par appel SOAP, 4 Mio pour une faute SOAP, 1 Mio pour une réponse de jeton OAuth2. Au-delà, la lecture s'arrête
+avec une erreur permanente : une API piégée ou défaillante ne peut pas remplir la mémoire du service.
+
+En écriture, une valeur insérée dans le chemin (`/clients/{code}`) est encodée ; « . », « .. » et une valeur vide sont refusés,
+car ils changeraient de ressource (`PUT /clients/..` = `PUT /`).
+
 ## SOAP (`soap`)
 
 Pour les services web plus anciens (ERP, administrations, banques), en SOAP 1.1 ou 1.2.
@@ -55,6 +64,7 @@ Pour les services web plus anciens (ERP, administrations, banques), en SOAP 1.1 
 | --- | --- | --- |
 | OAuth2, pagination, en-têtes | Oui, sous Linux | Serveur HTTP local réel (pile réseau du système), 15 tests ; flux complet API OAuth2 paginée → CSV par le moteur |
 | SOAP 1.1 et 1.2, WS-Security, fautes, modèle d'écriture | Oui, sous Linux | Serveur HTTP local qui vérifie l'enveloppe reçue, 8 tests ; flux complet CSV → SOAP avec une ligne refusée par le service |
+| Réponses sans fin, valeurs de chemin | Oui, sous Linux | Serveur TCP brut qui envoie une page de 200 Mo et un jeton de 50 Mo sans taille annoncée : coupés à 64 Mio et 1 Mio ; « . », « .. », vide refusés sans requête envoyée |
 | Fournisseurs réels | **Non** | Aucune API du marché (Microsoft, Salesforce, Sage, Pennylane…) ni aucune pile SOAP du marché (WCF, Axis, SAP) n'a été appelée |
 | HTTPS réel | **Non** | Les tests passent en HTTP local ; la validation des certificats est celle de .NET, non testée ici |
 | Windows | **Non** | |

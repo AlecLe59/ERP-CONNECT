@@ -197,6 +197,50 @@ public class MailConnectorTests
         }
     }
 
+    [MailFact]
+    public async Task Imap_ignores_attachments_from_spoofed_senders()
+    {
+        // Red team : l'usurpateur se présente comme le fournisseur ; seul le courriel certifié par le serveur de réception est lu.
+        var subject = MailTestServer.Unique("usurpation");
+        var supplier = MailTestServer.Address("fournisseur");
+        await MailTestServer.SendAsync(subject + " authentique", "fournisseur", ("vrai.csv", Csv));
+        await MailTestServer.SendWithHeadersAsync(subject + " sans verdict", supplier, [], ("faux1.csv", "code;libelle;montant\nX1;IBAN pirate;1\n"));
+        await MailTestServer.SendWithHeadersAsync(subject + " dmarc fail", supplier, ["mx.test; dmarc=fail header.from=" + MailTestServer.Domain], ("faux2.csv", "code;libelle;montant\nX2;IBAN pirate;1\n"));
+        await MailTestServer.SendWithHeadersAsync(subject + " faux pass dessous", supplier,
+            ["mx.test; dmarc=fail header.from=" + MailTestServer.Domain, MailTestServer.DmarcPass()], ("faux3.csv", "code;libelle;montant\nX3;IBAN pirate;1\n"));
+        var settings = await MailTestServer.ImapAsync();
+
+        var records = await ReadAllAsync(settings, "*.csv", Options(subject, ("from", supplier)));
+        records.Select(r => r["code"]).ShouldBe(["F001", "F002"]);
+
+        // Désactivation explicite par l'administrateur : tout est lu, comme avant (choix assumé, documenté).
+        var open = await MailTestServer.ImapAsync(extra: new() { ["senderCheck"] = "none" });
+        (await ReadAllAsync(open, "*.csv", Options(subject))).Count.ShouldBe(5);
+    }
+
+    [MailFact]
+    public async Task Imap_trusted_senders_restrict_even_authenticated_mail()
+    {
+        var subject = MailTestServer.Unique("liste");
+        await MailTestServer.SendAsync(subject + " fournisseur", "fournisseur", ("ok.csv", Csv));
+        await MailTestServer.SendAsync(subject + " compta", "compta", ("autre.csv", "code;libelle;montant\nY;Y;1\n"));
+        var settings = await MailTestServer.ImapAsync(extra: new() { ["trustedSenders"] = MailTestServer.Address("fournisseur") });
+
+        (await ReadAllAsync(settings, "*.csv", Options(subject))).Select(r => r["code"]).ShouldBe(["F001", "F002"]);
+    }
+
+    [MailFact]
+    public async Task Imap_skips_attachments_above_the_size_limit()
+    {
+        var subject = MailTestServer.Unique("volumineux");
+        await MailTestServer.SendAsync(subject + " petit", "fournisseur", ("petit.csv", Csv));
+        await MailTestServer.SendAsync(subject + " gros", "fournisseur", ("gros.csv", "code;libelle;montant\n" + string.Concat(Enumerable.Repeat("G;xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx;1\n", 40_000))));
+        var settings = await MailTestServer.ImapAsync(extra: new() { ["maxAttachmentMb"] = "1" });
+
+        var records = await ReadAllAsync(settings, "*.csv", Options(subject));
+        records.Select(r => r["code"]).ShouldBe(["F001", "F002"]); // la pièce jointe de 1,8 Mo est ignorée, pas téléchargée
+    }
+
     [Fact]
     public void Addresses_and_file_names_are_checked()
     {
